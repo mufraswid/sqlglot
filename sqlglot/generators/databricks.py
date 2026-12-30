@@ -35,19 +35,6 @@ class DatabricksGenerator(SparkGenerator):
     LISTAGG_MIN_VERSION = (16, 4)
     RESERVED_KEYWORDS = SparkGenerator.RESERVED_KEYWORDS | {"current_path"}
 
-    # Known limitation: with no partition keys to order by, CUME_DIST() OVER () becomes
-    # CUME_DIST() OVER (ORDER BY NULL), which Databricks still rejects with
-    # "EvalBatch not supported for window function"
-    WINDOW_FUNCS_REQUIRING_ORDER = (
-        exp.CumeDist,
-        exp.DenseRank,
-        exp.NthValue,
-        exp.Ntile,
-        exp.PercentRank,
-        exp.Rank,
-        exp.RowNumber,
-    )
-
     TRANSFORMS = {
         k: v
         for k, v in {

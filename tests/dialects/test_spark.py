@@ -9,6 +9,90 @@ from tests.dialects.test_dialect import Validator
 class TestSpark(Validator):
     dialect = "spark"
 
+    def test_window_order_fallback(self):
+        for func in (
+            "ROW_NUMBER()",
+            "RANK()",
+            "DENSE_RANK()",
+            "PERCENT_RANK()",
+            "CUME_DIST()",
+            "NTILE(2)",
+            "NTH_VALUE(x, 2)",
+        ):
+            for partition, order in (("", "NULL"), ("PARTITION BY a, b ", "a, b")):
+                with self.subTest(func=func, partition=partition):
+                    self.validate_all(
+                        f"SELECT {func} OVER ({partition}ORDER BY {order}) FROM t",
+                        read={"athena": f"SELECT {func} OVER ({partition.strip()}) FROM t"},
+                    )
+            self.validate_identity(f"SELECT {func} OVER (PARTITION BY a ORDER BY x DESC) FROM t")
+
+        for modifier in ("", " IGNORE NULLS", " RESPECT NULLS"):
+            for frame in (
+                "",
+                " ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+                " RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+            ):
+                self.validate_all(
+                    f"SELECT NTH_VALUE(x, 2){modifier} OVER (ORDER BY NULL{frame}) FROM t",
+                    read={
+                        "athena": f"SELECT NTH_VALUE(x, 2){modifier} OVER ({frame.strip()}) FROM t"
+                    },
+                )
+
+        for func in (
+            "FIRST_VALUE(x)",
+            "LAST_VALUE(x)",
+            "SUM(x)",
+            "COUNT(x)",
+            "MIN(x)",
+            "MAX(x)",
+            "AVG(x)",
+        ):
+            self.validate_identity(f"SELECT {func} OVER (PARTITION BY a) FROM t")
+
+    def test_named_window_order_fallback(self):
+        for source, expected in (
+            (
+                "SELECT RANK() OVER w, SUM(x) OVER w FROM t WINDOW w AS (PARTITION BY a)",
+                "SELECT RANK() OVER (PARTITION BY a ORDER BY a), SUM(x) OVER w FROM t WINDOW w AS (PARTITION BY a)",
+            ),
+            (
+                "SELECT RANK() OVER w FROM t WINDOW w AS ()",
+                "SELECT RANK() OVER (ORDER BY NULL) FROM t",
+            ),
+            (
+                "SELECT RANK() OVER (w ORDER BY x) FROM t WINDOW w AS (PARTITION BY a)",
+                "SELECT RANK() OVER (PARTITION BY a ORDER BY x NULLS LAST) FROM t",
+            ),
+            (
+                "SELECT RANK() OVER w FROM t WINDOW w AS (PARTITION BY a ORDER BY x)",
+                "SELECT RANK() OVER w FROM t WINDOW w AS (PARTITION BY a ORDER BY x NULLS LAST)",
+            ),
+            (
+                "SELECT LAST_VALUE(x) OVER w FROM t WINDOW w AS (PARTITION BY a ORDER BY x ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)",
+                "SELECT LAST_VALUE(x) OVER w FROM t WINDOW w AS (PARTITION BY a ORDER BY x NULLS LAST ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)",
+            ),
+            (
+                "SELECT RANK() OVER w FROM t WINDOW base AS (PARTITION BY a), w AS (base ORDER BY x)",
+                "SELECT RANK() OVER (PARTITION BY a ORDER BY x NULLS LAST) FROM t",
+            ),
+            (
+                "SELECT NTH_VALUE(x, 2) IGNORE NULLS OVER w FROM t WINDOW base AS (PARTITION BY a), w AS (base ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
+                "SELECT NTH_VALUE(x, 2) IGNORE NULLS OVER (PARTITION BY a ORDER BY a ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM t",
+            ),
+            (
+                "SELECT RANK() OVER w FROM (SELECT a, RANK() OVER w AS r FROM t WINDOW w AS (PARTITION BY b ORDER BY x)) AS s WINDOW w AS (PARTITION BY a)",
+                "SELECT RANK() OVER (PARTITION BY a ORDER BY a) FROM (SELECT a, RANK() OVER w AS r FROM t WINDOW w AS (PARTITION BY b ORDER BY x NULLS LAST)) AS s",
+            ),
+        ):
+            with self.subTest(source=source):
+                self.validate_all(expected, read={"athena": source})
+                expression = parse_one(source, read="athena")
+                original = expression.copy()
+                self.assertEqual(expression.sql("spark"), expected)
+                self.assertEqual(expression, original)
+
     def test_predicate_precedence(self):
         for sql, grouped in (
             ("FALSE = TRUE < FALSE", "(FALSE = TRUE) < FALSE"),

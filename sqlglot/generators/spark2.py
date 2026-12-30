@@ -137,6 +137,16 @@ class Spark2Generator(HiveGenerator):
     PARSE_JSON_NAME: str | None = None
     ORDERED_PERCENTILE_MIN_VERSIONS: t.ClassVar[dict[type[exp.Expr], tuple[int, ...]]] = {}
 
+    WINDOW_FUNCS_REQUIRING_ORDER = (
+        exp.CumeDist,
+        exp.DenseRank,
+        exp.NthValue,
+        exp.Ntile,
+        exp.PercentRank,
+        exp.Rank,
+        exp.RowNumber,
+    )
+
     PROPERTIES_LOCATION = {
         **HiveGenerator.PROPERTIES_LOCATION,
         exp.EngineProperty: exp.Properties.Location.UNSUPPORTED,
@@ -235,6 +245,29 @@ class Spark2Generator(HiveGenerator):
 
     WRAP_DERIVED_VALUES = False
     CREATE_FUNCTION_RETURN_AS = False
+
+    def select_sql(self, expression: exp.Select) -> str:
+        if windows := expression.args.get("windows"):
+            # Spark cannot extend named windows. Resolve inheritance before adding fallback orders.
+            transforms.eliminate_window_clause(
+                expression,
+                None if any(window.alias for window in windows) else self._should_inline_window,
+            )
+        return super().select_sql(expression)
+
+    def _should_inline_window(self, window: exp.Window, inherited: exp.Window) -> bool:
+        func = window.this
+        if isinstance(func, (exp.IgnoreNulls, exp.RespectNulls)):
+            func = func.this
+        return bool(
+            window.args.get("partition_by")
+            or window.args.get("order")
+            or window.args.get("spec")
+            or (
+                not inherited.args.get("order")
+                and isinstance(func, self.WINDOW_FUNCS_REQUIRING_ORDER)
+            )
+        )
 
     def withingroup_sql(self, expression: exp.WithinGroup) -> str:
         min_version = self.ORDERED_PERCENTILE_MIN_VERSIONS.get(type(expression.this))
